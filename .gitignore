@@ -1,0 +1,29 @@
+# Secrets
+.env
+
+# Runtime data
+signal-data/
+bot-data/
+hf-cache/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+
+# Local databases / caches
+*.db
+*.db-shm
+*.db-wal
+
+# Logs
+*.log
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

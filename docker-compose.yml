@@ -1,0 +1,33 @@
+services:
+  signal-api:
+    image: bbernhard/signal-cli-rest-api:latest
+    container_name: signal-api
+    restart: unless-stopped
+    environment:
+      - MODE=json-rpc
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./signal-data:/home/.local/share/signal-cli
+
+  bot:
+    build:
+      context: ./bot
+    container_name: signal-transcriber-bot
+    restart: unless-stopped
+    depends_on:
+      - signal-api
+    environment:
+      - SIGNAL_API_URL=http://signal-api:8080
+      - SIGNAL_NUMBER=${SIGNAL_NUMBER:-}
+      - WHISPER_MODEL=${WHISPER_MODEL:-large-v3}
+      - WHISPER_DEVICE=${WHISPER_DEVICE:-cpu}
+      - WHISPER_COMPUTE_TYPE=${WHISPER_COMPUTE_TYPE:-int8}
+      - TRANSCRIBE_LANGUAGE=${TRANSCRIBE_LANGUAGE:-}
+      - TRANSCRIBE_PREFIX=${TRANSCRIBE_PREFIX:-Automatic transcription:}
+      - SIGNAL_ATTACHMENTS_DIR=/home/.local/share/signal-cli/attachments
+      - HF_HOME=/cache/huggingface
+    volumes:
+      - ./signal-data:/home/.local/share/signal-cli:ro
+      - ./bot-data:/data
+      - ./hf-cache:/cache/huggingface
