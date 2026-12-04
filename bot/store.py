@@ -158,12 +158,13 @@ def recover():
         c.execute("""UPDATE jobs SET status='uncertain', error='Worker interrupted during delivery; check Signal before retrying',
                      updated=? WHERE status='sending'""", (now,))
 
-def claim(account):
+def claim(account, allow_groups=True):
     now = time.time()
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         row = c.execute("""SELECT * FROM jobs WHERE account=? AND status IN ('queued','ready') AND due<=?
-                           ORDER BY CASE status WHEN 'ready' THEN 0 ELSE 1 END, created LIMIT 1""", (account, now)).fetchone()
+                           AND (? OR recipient NOT LIKE 'group.%')
+                           ORDER BY CASE status WHEN 'ready' THEN 0 ELSE 1 END, created LIMIT 1""", (account, now, int(allow_groups))).fetchone()
         if row is None:
             return None
         state = "sending" if row["status"] == "ready" else "processing"

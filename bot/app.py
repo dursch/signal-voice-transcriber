@@ -57,6 +57,7 @@ def receiver():
                 store.heartbeat("receiver", "pairing", "Select or link a Signal account")
                 time.sleep(5)
                 continue
+            store.meta("last_rpc", time.time())
             store.heartbeat("receiver", "connecting", account=account)
             url = API.replace("http://", "ws://", 1).replace("https://", "wss://", 1)
             ws = create_connection(url + "/v1/receive/" + quote(account, safe="+"), timeout=10, enable_multithread=True)
@@ -67,8 +68,21 @@ def receiver():
             ping_at = 0
             last_check = 0
             connected = False
+            subscribed_at = time.monotonic()
+            last_rpc = subscribed_at
             while True:
                 now = time.monotonic()
+                # A REST WebSocket can answer ping even when its receive
+                # subscription failed. Re-subscribe periodically and probe RPC.
+                if now - subscribed_at >= 600:
+                    LOG.info("Refreshing Signal receive subscription")
+                    break
+                if pending_ping is None and now - last_rpc >= 60:
+                    if account not in accounts():
+                        raise ConnectionError("Linked account disappeared")
+                    store.meta("last_rpc", time.time())
+                    last_rpc = time.monotonic()
+                    now = last_rpc
                 if pending_ping is not None and now - ping_at > 12:
                     raise TimeoutError("Signal websocket did not answer ping")
                 if pending_ping is None and now - last_ping >= 20:
@@ -99,6 +113,8 @@ def receiver():
                     except (ValueError, UnicodeError):
                         LOG.warning("Ignoring malformed Signal event")
                         continue
+                    if isinstance(payload, dict) and payload.get("error"):
+                        raise ConnectionError("Signal receive subscription returned an error")
                     store.meta("last_event", time.time())
                     count = store.enqueue(payload, account, config)
                     if count:
@@ -110,6 +126,8 @@ def receiver():
             time.sleep(delay)
             delay = min(30, delay * 2)
         finally:
+            if ws is not None:
+                store.heartbeat("receiver", "reconnecting", account=account)
             if ws is not None:
                 try:
                     ws.close(timeout=1)
@@ -196,7 +214,7 @@ def worker():
             store.heartbeat("worker", "paused" if config["paused"] else "waiting")
             time.sleep(2)
             continue
-        job = store.claim(account)
+        job = store.claim(account, allow_groups=config["groups"])
         if not job:
             time.sleep(2)
             continue
@@ -238,8 +256,8 @@ def supervise():
     TOKEN_FILE.chmod(0o600)
     with store.db() as c:
         c.execute("DELETE FROM runtime")
-    for key in ("last_pong", "accounts"):
-        store.meta(key, "0" if key == "last_pong" else "[]")
+    for key in ("last_pong", "last_rpc", "accounts"):
+        store.meta(key, "[]" if key == "accounts" else "0")
     restart_marker = store.meta("restart")
     store.meta("started", time.time())
     children = []

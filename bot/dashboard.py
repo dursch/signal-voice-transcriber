@@ -54,11 +54,13 @@ def snapshot():
     roles = store.runtime()
     counts, rows = store.overview()
     pong = float(store.meta("last_pong") or 0)
+    rpc = float(store.meta("last_rpc") or 0)
     receiver = roles.get("receiver", {})
-    ready = healthy() and receiver.get("state") == "connected" and time.time() - pong < 45
+    ready = healthy() and receiver.get("state") == "connected" and time.time() - pong < 45 and time.time() - rpc < 90
     return {
         "ready": ready, "live": healthy(), "roles": roles, "counts": counts,
         "last_pong": utc(pong) if pong else "Never",
+        "last_rpc": utc(rpc) if rpc else "Never",
         "last_event": utc(store.meta("last_event")), "last_success": utc(store.meta("last_success")),
         "started": utc(store.meta("started")), "accounts": json.loads(store.meta("accounts") or "[]"),
     }, rows

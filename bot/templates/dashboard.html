@@ -18,7 +18,7 @@
 <div class="panel"><div class="muted">Pending audio / replies</div><div class="big" id="pending">{{data.counts.get('queued',0)+data.counts.get('ready',0)+data.counts.get('processing',0)+data.counts.get('sending',0)}}</div><small><span id="failed">{{data.counts.get('failed',0)+data.counts.get('uncertain',0)}}</span> require attention</small></div>
 <div class="panel"><div class="muted">Completed (retained)</div><div class="big" id="done">{{data.counts.get('done',0)}}</div><small id="success">{{data.last_success}}</small></div>
 </section>
-<section class="panel"><h2>Connectivity</h2><p>Receiver: <strong id="receiver">{{data.roles.get('receiver',{}).get('state','starting')}}</strong> <span id="receiverDetail" class="muted">{{data.roles.get('receiver',{}).get('detail','')}}</span></p><p>Last WebSocket pong: <span id="pong">{{data.last_pong}}</span> · Last Signal event: <span id="event">{{data.last_event}}</span></p><p class="muted">Started {{data.started}} · Whisper {{model}} / {{device}} / {{compute}}. Connected means the REST WebSocket answered a ping; it is not proof of upstream Signal delivery. Send a test voice message to verify end-to-end.</p><small id="refreshState">Live status updates every 5 seconds.</small></section>
+<section class="panel"><h2>Connectivity</h2><p>Receiver: <strong id="receiver">{{data.roles.get('receiver',{}).get('state','starting')}}</strong> <span id="receiverDetail" class="muted">{{data.roles.get('receiver',{}).get('detail','')}}</span></p><p>Last WebSocket pong: <span id="pong">{{data.last_pong}}</span> · Last RPC check: <span id="rpc">{{data.last_rpc}}</span> · Last Signal event: <span id="event">{{data.last_event}}</span></p><p class="muted">Started {{data.started}} · Whisper {{model}} / {{device}} / {{compute}}. Connected means the REST WebSocket answered a ping; it is not proof of upstream Signal delivery. Send a test voice message to verify end-to-end.</p><small id="refreshState">Live status updates every 5 seconds.</small></section>
 <div class="split">
 <section class="panel"><h2>Signal pairing</h2><p>Use a linked device, not a new SMS registration. Existing linked accounts are preserved.</p>
 <p>Detected accounts: <span id="accounts">{{data.accounts|join(', ') or 'None'}}</span></p>
@@ -53,7 +53,7 @@ async function refresh(){
   const d=await res.json(), r=d.roles.receiver||{}, w=d.roles.worker||{}, c=d.counts;
   put('signal',d.ready?'Connected':'Not ready');document.getElementById('signal').className='big '+(d.ready?'good':'bad');
   put('account',r.account||'No active account');put('receiver',r.state||'starting');put('receiverDetail',r.detail||'');
-  put('worker',w.state||'starting');put('workerDetail',w.detail||'');put('pong',d.last_pong);put('event',d.last_event);
+  put('worker',w.state||'starting');put('workerDetail',w.detail||'');put('pong',d.last_pong);put('rpc',d.last_rpc);put('event',d.last_event);
   put('pending',(c.queued||0)+(c.ready||0)+(c.processing||0)+(c.sending||0));
   put('failed',(c.failed||0)+(c.uncertain||0));put('done',c.done||0);put('success',d.last_success);
   put('accounts',d.accounts.join(', ')||'None');put('refreshState','Updated '+new Date().toLocaleTimeString());

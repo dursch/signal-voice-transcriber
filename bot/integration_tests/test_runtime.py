@@ -1,0 +1,91 @@
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import requests
+import app
+import dashboard
+import store
+
+ACCOUNT = "+49123456789"
+AUTHOR = "+49987654321"
+
+class RuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old = store.DB
+        store.DB = Path(self.tmp.name) / "state.db"
+        store.init()
+
+    def tearDown(self):
+        store.DB = self.old
+        self.tmp.cleanup()
+
+    def job(self):
+        event = {"envelope":{"sourceNumber":AUTHOR,"dataMessage":{"timestamp":123,
+                 "attachments":[{"id":"audio","contentType":"audio/aac"}]}}}
+        store.enqueue(event, ACCOUNT, store.settings())
+        job = store.claim(ACCOUNT)
+        store.update(job["id"], status="ready", body="Hello")
+        return store.claim(ACCOUNT)
+
+    @patch("app.requests.get")
+    def test_accounts(self, get):
+        get.return_value.json.return_value = [{"number":ACCOUNT},{"number":AUTHOR}]
+        self.assertEqual(app.accounts(), sorted([ACCOUNT, AUTHOR]))
+
+    @patch("app.requests.post")
+    def test_successful_delivery_and_cleanup(self, post):
+        job = self.job()
+        post.return_value.status_code = 201
+        post.return_value.json.return_value = {"timestamp":"1234"}
+        app.deliver(job, store.settings())
+        self.assertEqual(store.overview()[0], {"done":1})
+        self.assertEqual(post.call_args.kwargs["json"]["quote_timestamp"],123)
+        self.assertIsNone(store.overview()[1][0]["body"])
+        with patch("app.requests.delete") as delete:
+            delete.return_value.status_code = 204
+            app.cleanup()
+            self.assertEqual(store.overview()[1][0]["cleaned"],1)
+
+    @patch("app.requests.post", side_effect=requests.Timeout)
+    def test_timeout_is_not_retried_automatically(self, post):
+        job = self.job()
+        app.deliver(job, store.settings())
+        self.assertEqual(store.overview()[0], {"uncertain":1})
+        self.assertIsNone(store.claim(ACCOUNT))
+        self.assertIsNone(store.cleanup_candidate())
+
+    @patch("app.requests.post")
+    def test_partial_send_is_uncertain(self, post):
+        job = self.job()
+        post.return_value.status_code = 201
+        post.return_value.json.return_value = {"timestamp":"1234","errors":{"recipient":"failed"}}
+        app.deliver(job, store.settings())
+        self.assertEqual(store.overview()[0], {"uncertain":1})
+
+    def test_dashboard_auth_and_csrf(self):
+        with patch("dashboard.password", return_value="test-password"):
+            client = dashboard.app.test_client()
+            self.assertEqual(client.get("/").status_code,401)
+            self.assertEqual(client.get("/healthz").status_code,503)
+            auth = ("admin","test-password")
+            self.assertEqual(client.get("/",auth=auth).status_code,200)
+            self.assertEqual(client.post("/settings",auth=auth,data={"prefix":"Test"}).status_code,403)
+            result = client.post("/settings",auth=auth,data={"csrf":dashboard.csrf(),"prefix":"Test","translate":"on"})
+            self.assertEqual(result.status_code,303)
+            self.assertTrue(store.settings()["translate"])
+            self.assertEqual(store.settings()["prefix"],"Test")
+
+    def test_group_pending_respects_disabled_setting(self):
+        event = {"envelope":{"sourceNumber":AUTHOR,"dataMessage":{"timestamp":123,
+                 "groupInfo":{"groupId":"YWJj"},
+                 "attachments":[{"id":"audio","contentType":"audio/aac"}]}}}
+        store.enqueue(event, ACCOUNT, {**store.settings(),"groups":True})
+        self.assertIsNone(store.claim(ACCOUNT, allow_groups=False))
+        self.assertIsNotNone(store.claim(ACCOUNT, allow_groups=True))
+
+if __name__ == "__main__":
+    unittest.main()
