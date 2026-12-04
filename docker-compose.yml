@@ -1,33 +1,50 @@
 services:
   signal-api:
-    image: bbernhard/signal-cli-rest-api:latest
-    container_name: signal-api
+    image: bbernhard/signal-cli-rest-api:${SIGNAL_API_VERSION:-0.102}
     restart: unless-stopped
     environment:
-      - MODE=json-rpc
-    ports:
-      - "127.0.0.1:8080:8080"
+      MODE: json-rpc
+      JSON_RPC_RECEIVE_MODE: manual
+      LOG_LEVEL: warn
     volumes:
       - ./signal-data:/home/.local/share/signal-cli
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   bot:
-    build:
-      context: ./bot
-    container_name: signal-transcriber-bot
+    build: ./bot
+    init: true
     restart: unless-stopped
+    stop_grace_period: 30s
     depends_on:
       - signal-api
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:-8080}:8080"
     environment:
-      - SIGNAL_API_URL=http://signal-api:8080
-      - SIGNAL_NUMBER=${SIGNAL_NUMBER:-}
-      - WHISPER_MODEL=${WHISPER_MODEL:-large-v3}
-      - WHISPER_DEVICE=${WHISPER_DEVICE:-cpu}
-      - WHISPER_COMPUTE_TYPE=${WHISPER_COMPUTE_TYPE:-int8}
-      - TRANSCRIBE_LANGUAGE=${TRANSCRIBE_LANGUAGE:-}
-      - TRANSCRIBE_PREFIX=${TRANSCRIBE_PREFIX:-Automatic transcription:}
-      - SIGNAL_ATTACHMENTS_DIR=/home/.local/share/signal-cli/attachments
-      - HF_HOME=/cache/huggingface
+      SIGNAL_API_URL: http://signal-api:8080
+      SIGNAL_NUMBER: ${SIGNAL_NUMBER:-}
+      WHISPER_MODEL: ${WHISPER_MODEL:-medium}
+      WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
+      TRANSCRIBE_LANGUAGE: ${TRANSCRIBE_LANGUAGE:-}
+      TRANSCRIBE_PREFIX: "${TRANSCRIBE_PREFIX:-Automatic transcription:}"
+      WORKER_TIMEOUT: ${WORKER_TIMEOUT:-1800}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+      HF_HOME: /cache/huggingface
     volumes:
-      - ./signal-data:/home/.local/share/signal-cli:ro
       - ./bot-data:/data
       - ./hf-cache:/cache/huggingface
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

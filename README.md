@@ -1,182 +1,84 @@
-# Signal Voice Transcriber Bot
+# Signal Voice Transcriber
 
-Self-hosted Signal voice-note transcription bot with local Whisper inference and automatic attachment cleanup.
+Self-hosted transcription of incoming Signal audio messages, with automatic replies to the original conversation, local faster-whisper inference and an authenticated operations dashboard.
 
-![Signal voice transcription demo](demo.jpg)
+## Quick start
 
-## What It Does
+Install Docker Engine and Docker Compose, then:
 
-This project listens for incoming **Signal voice messages**, transcribes them locally with **Whisper**, and replies in the same chat with the transcript.
-
-It is designed to run as a small self-hosted Docker setup and does **not** require any cloud speech API.
-
-## Features
-
-* Local speech-to-text with `faster-whisper`
-* Signal integration via `signal-cli-rest-api`
-* Automatic reply with transcript
-* Automatic cleanup of temporary audio files
-* Persistent model cache
-* Docker Compose based deployment
-
-## Privacy / Data Handling
-
-* Audio is processed locally on your own host
-* Temporary files are deleted after processing
-* Signal attachments are deleted after successful processing
-* The Signal account state is stored in `signal-data/`
-
-## Repository Structure
-
-```text
-.
-|-- docker-compose.yml
-|-- .env.example
-|-- .gitignore
-|-- install.sh
-|-- README.md
-`-- bot/
-    |-- Dockerfile
-    |-- app.py
-    `-- requirements.txt
+```sh
+git clone -b rework https://github.com/dursch/signal-voice-transcriber.git
+cd signal-voice-transcriber
+cp .env.example .env
+docker compose up -d --build
+docker compose exec bot cat /data/admin-token
 ```
 
-## Requirements
+Open **http://127.0.0.1:8080**. Log in as `admin` with the generated password (or your explicitly configured DASHBOARD_PASSWORD). On a remote host, forward the port:
 
-* Debian or Ubuntu based Linux host
-* Docker and Docker Compose plugin
-* A Signal account that can be linked as a secondary device
-* Enough RAM for your selected Whisper model
-
-Recommended default:
-
-* `large-v3`
-* CPU
-* `int8`
-
-## Quick Start
-
-Clone the repository and run:
-
-```bash
-./install.sh
+```sh
+ssh -L 8080:127.0.0.1:8080 user@server
 ```
 
-The install script will:
+Select **Generate pairing QR** and scan it from Signal > Settings > Linked devices > Add device. Return to the overview. If exactly one account is linked and no number is configured, it is selected automatically. Otherwise enter its international phone number in Settings. Send a voice message from another account to test. The first job downloads and initializes the model; this may take several minutes.
 
-* Install Docker if needed
-* Create `.env` from `.env.example`
-* Ask for your Signal number
-* Create runtime directories
-* Build and start the containers
+The dashboard shows receiver/worker state, last pong/event/success, pending and failed counts, recent jobs, pairing, persistent settings, retry/discard and bot restart. Optional English translations use Whisper's local translate task; no external translation provider. Group replies and completed transcript retention are opt-in; direct replies are enabled once linked. Only incoming audio MIME types are processed, not outgoing sync, view-once or disappearing messages. Use the service with the knowledge of conversation participants.
 
-## Link Signal
+## Upgrade from main
 
-After the stack is running, open the QR endpoint in your browser:
+Stop the old deployment before starting the new one. In the existing checkout:
 
-```text
-http://127.0.0.1:8080/v1/qrcodelink?device_name=SignalTranscriber
+```sh
+docker compose down
+# Back up .env, signal-data/, bot-data/ and hf-cache/ securely while stopped.
+git fetch origin
+git switch rework
+docker compose up -d --build
+docker compose exec bot cat /data/admin-token
 ```
 
-If the bot runs on a remote VM, use an SSH tunnel first:
+Keep the existing bind-mounted directories; don't delete signal-data. A valid existing link should be reused. The new tables coexist with the old SQLite processed_messages table and honor its dedup records. Settings seed from .env on first startup, then live in SQLite. Model/device/compute, port, password and Signal API tag remain deployment settings. Change those in .env then run docker compose up -d. Stop before rolling back and use your backup if Signal CLI state was migrated by the newer version.
 
-```bash
-ssh -L 8080:127.0.0.1:8080 user@your-server
-```
+## Reliability design
 
-Then open the same local URL in your browser.
+- Signal API 0.102 with JSON_RPC_RECEIVE_MODE=manual, introduced in [release 0.102](https://github.com/bbernhard/signal-cli-rest-api/releases/tag/0.102). Messages arriving while no subscriber is attached can remain queued on Signal's servers within its retention limits. This does not guarantee exactly-once receipt or cover every failure between upstream receipt and the SQLite commit.
+- Independent receiver, worker and web server processes. The receiver durably records each audio job before the worker downloads or transcribes it.
+- WebSocket ping/pong, finite timeouts and reconnect backoff. Idle chats are normal. A pong validates the API transport, not Signal server connectivity.
+- SQLite WAL, unique dedup keys, retry backoff (up to six transcription/download attempts), persistent outbox, restart recovery and attachment cleanup only after successful delivery/no speech.
+- If a send times out, has a partial result, or the worker dies during sending, it becomes **uncertain**. Verify the chat and manually retry if needed: blindly resending could duplicate messages. Explicit HTTP 4xx rejections appear as failed.
+- The supervisor exits when a child dies, a receiver/worker heartbeat expires, or the dashboard repeatedly fails its health probe. Docker's restart policy starts it again. Worker phases have a configurable maximum duration (default 30 minutes); increase for slow CPUs or model downloads. Signal API itself restarts on process exit, but Docker does not restart a healthy-running container simply because its internal daemon becomes stuck; see troubleshooting.
+- No Docker socket access, no raw Signal REST API port exposed. The dashboard is published only on localhost. Do not publish Basic Auth over unencrypted public HTTP; use an SSH tunnel or an authenticated HTTPS reverse proxy. Treat backups, linked-device keys, the database and the password file as sensitive.
 
 ## Configuration
 
-Copy `.env.example` to `.env` if you are not using `install.sh`:
+| Setting | Default |
+| --- | --- |
+| SIGNAL_API_VERSION | 0.102 (must support manual receive mode) |
+| WHISPER_MODEL | medium (existing deployments can retain large-v3) |
+| WHISPER_DEVICE | cpu |
+| WHISPER_COMPUTE_TYPE | int8 |
+| DASHBOARD_PORT | 8080 |
+| WORKER_TIMEOUT | 1800 seconds |
 
-```bash
-cp .env.example .env
-```
+Whisper translation targets English only; use a multilingual non-turbo model if translation is enabled. GPU deployments require a compatible CUDA-enabled runtime/image; the supplied image is intended for CPU. Audio downloads are capped at 50 MiB. Keep enough disk for the Signal attachment store and model cache. Transcripts are retained in pending/failed/uncertain jobs until delivered or discarded. Successful text is cleared by default or retained for up to seven days with history enabled. Completed metadata is kept 30 days, dedup IDs at least 90 days; failed/uncertain jobs require review. Unprocessed non-audio, skipped and discarded attachments may remain in signal-data; this implementation does not purge unrelated attachments. SQLite deletion is not forensic erasure.
 
-Example:
+## Operations
 
-```env
-SIGNAL_NUMBER=+1234567890
-WHISPER_MODEL=large-v3
-WHISPER_DEVICE=cpu
-WHISPER_COMPUTE_TYPE=int8
-TRANSCRIBE_LANGUAGE=
-TRANSCRIBE_PREFIX=Automatic transcription:
-```
-
-Leave `TRANSCRIBE_LANGUAGE` empty to let Whisper auto-detect the language, or set it to a supported language code such as `en`.
-
-## Start / Stop / Logs
-
-Start or rebuild:
-
-```bash
-docker compose up -d --build
-```
-
-Stop:
-
-```bash
+```sh
+docker compose ps
+docker compose logs -f bot signal-api
+docker compose restart bot
+docker compose restart signal-api
 docker compose down
 ```
 
-Watch logs:
+For external monitoring through a local trusted monitor:
+- /healthz: process/heartbeat liveness, HTTP 200 or 503.
+- /readyz: receiver connected with recent pong and healthy worker heartbeat, HTTP 200 or 503.
+- /api/status: authenticated JSON status.
 
-```bash
-docker compose logs -f bot signal-api
-```
+If paired but no voice messages arrive, check the last event/pong and send a voice note from another account. If necessary restart signal-api (no relink required for a valid account). Verify Signal's linked-device list and update the pinned Signal API version when upstream protocol changes demand it. Avoid running a second receiver for the same linked account. If the first model download stalls, check disk/network and adjust WORKER_TIMEOUT. If a job fails, inspect the logs and use Retry; if delivery is uncertain, verify the actual chat before retrying.
 
-## Volumes
+Tests: from the repository root, `python -m unittest discover -s bot/tests -v` (standard library only). They cover the durable queue, event filtering, deduplication and recovery. Live pairing/delivery and Docker image deployment must be verified against a real Signal account.
 
-This project uses these local directories:
-
-* `signal-data/` for Signal state
-* `bot-data/` for bot runtime data
-* `hf-cache/` for Hugging Face model cache
-
-These directories are ignored by Git and should stay local to your server.
-
-## Known Limitations
-
-* Signal attachment handling can be timing-sensitive
-* First startup can take a while because the Whisper model may need to be downloaded
-* Large models need substantially more RAM and startup time than smaller ones
-* This project is intentionally focused on voice-note transcription only
-
-## Troubleshooting
-
-### The QR Page Does Not Open
-
-Check whether the port is bound to localhost only and use an SSH tunnel:
-
-```bash
-ssh -L 8080:127.0.0.1:8080 user@your-server
-```
-
-### The Bot Is Running But Does Not Answer
-
-Check logs:
-
-```bash
-docker compose logs -f bot signal-api
-```
-
-Then send a voice note from a **different Signal account**.
-
-### The Bot Keeps Redownloading The Model
-
-Make sure `hf-cache/` is mounted and persists between restarts.
-
-## Why This Exists
-
-This is a small self-hosted utility project for people who want:
-
-* Local transcription
-* No cloud speech API dependency
-* A simple Docker-based setup
-* A practical example of Signal + Whisper integration
-
-## License
-
-This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
+MIT license. Uses [signal-cli-rest-api](https://github.com/bbernhard/signal-cli-rest-api) and [faster-whisper](https://github.com/SYSTRAN/faster-whisper). The pairing UX was inspired by [FriedrichVoelker/signal-transcriber](https://github.com/FriedrichVoelker/signal-transcriber); no code from that project is copied.

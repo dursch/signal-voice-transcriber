@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signal Transcriber</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f5f8;--panel:#fff;--text:#152238;--muted:#52647a;--border:#dce3eb;--accent:#2861d2;--ok:#17784c;--bad:#ad3b22}
+@media(prefers-color-scheme:dark){:root{--bg:#101620;--panel:#182231;--text:#e7edf6;--muted:#a7b7cc;--border:#324256;--accent:#89afff;--ok:#73dca7;--bad:#ff997b}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}main{max-width:1180px;margin:auto;padding:28px 20px 60px}header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:24px}h1{font-size:27px;letter-spacing:-.04em;margin:0}h2{font-size:17px;margin:0 0 12px}p{margin:8px 0}.muted,small{color:var(--muted)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin-bottom:14px}.panel{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:19px;margin-bottom:14px}.grid .panel{margin:0}.big{font-size:25px;font-weight:700}.good{color:var(--ok)}.bad{color:var(--bad)}.split{display:grid;grid-template-columns:1fr 1fr;gap:14px}label{display:block;margin:10px 0}input:not([type=checkbox]){width:100%;margin-top:5px;padding:9px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px}button,.button{font:inherit;border:1px solid var(--border);border-radius:7px;padding:8px 12px;color:var(--text);background:var(--panel);cursor:pointer;text-decoration:none;display:inline-block}.primary{background:var(--accent);color:#fff;border-color:var(--accent)}@media(prefers-color-scheme:dark){.primary{color:#101620}}button:hover,.button:hover{filter:brightness(.94)}table{width:100%;border-collapse:collapse;text-align:left}td,th{border-bottom:1px solid var(--border);padding:10px 8px;vertical-align:top}th{color:var(--muted);font-weight:600;font-size:13px}td{overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:6px 0}.scroll{overflow:auto}.qr{width:240px;max-width:100%;background:white;padding:12px;border-radius:8px}.actions{display:flex;flex-wrap:wrap;gap:6px}.notice{border-left:3px solid var(--accent)}@media(max-width:700px){.split{grid-template-columns:1fr}}
+</style>
+</head>
+<body><main>
+<header><div><h1>Signal Transcriber</h1><div class="muted">Local transcription · Operations dashboard</div></div><div class="actions"><a class="button" href="/">Refresh history</a><form method="post" action="/restart" onsubmit="return confirm('Restart the bot? In-flight delivery may become uncertain.')"><input type="hidden" name="csrf" value="{{csrf}}"><button>Restart bot</button></form></div></header>
+{% if notice %}<section class="panel notice">{{notice}}</section>{% endif %}
+<section class="grid" aria-label="Live status">
+<div class="panel"><div class="muted">Signal transport</div><div class="big {{ 'good' if data.ready else 'bad' }}" id="signal">{{'Connected' if data.ready else 'Not ready'}}</div><small id="account">{{data.roles.get('receiver',{}).get('account','') or 'No active account'}}</small></div>
+<div class="panel"><div class="muted">Worker</div><div class="big" id="worker">{{data.roles.get('worker',{}).get('state','starting')}}</div><small id="workerDetail">{{data.roles.get('worker',{}).get('detail','')}}</small></div>
+<div class="panel"><div class="muted">Pending audio / replies</div><div class="big" id="pending">{{data.counts.get('queued',0)+data.counts.get('ready',0)+data.counts.get('processing',0)+data.counts.get('sending',0)}}</div><small><span id="failed">{{data.counts.get('failed',0)+data.counts.get('uncertain',0)}}</span> require attention</small></div>
+<div class="panel"><div class="muted">Completed (retained)</div><div class="big" id="done">{{data.counts.get('done',0)}}</div><small id="success">{{data.last_success}}</small></div>
+</section>
+<section class="panel"><h2>Connectivity</h2><p>Receiver: <strong id="receiver">{{data.roles.get('receiver',{}).get('state','starting')}}</strong> <span id="receiverDetail" class="muted">{{data.roles.get('receiver',{}).get('detail','')}}</span></p><p>Last WebSocket pong: <span id="pong">{{data.last_pong}}</span> · Last Signal event: <span id="event">{{data.last_event}}</span></p><p class="muted">Started {{data.started}} · Whisper {{model}} / {{device}} / {{compute}}. Connected means the REST WebSocket answered a ping; it is not proof of upstream Signal delivery. Send a test voice message to verify end-to-end.</p><small id="refreshState">Live status updates every 5 seconds.</small></section>
+<div class="split">
+<section class="panel"><h2>Signal pairing</h2><p>Use a linked device, not a new SMS registration. Existing linked accounts are preserved.</p>
+<p>Detected accounts: <span id="accounts">{{data.accounts|join(', ') or 'None'}}</span></p>
+<form method="post" action="/pair"><input type="hidden" name="csrf" value="{{csrf}}"><button class="primary">Generate pairing QR</button></form>
+{% if qr %}<p><img class="qr" src="{{qr}}" alt="Signal device pairing QR"></p><p>On your phone: Settings → Linked devices → Add device.</p><a class="button" href="/">Return to overview</a>{% endif %}
+</section>
+<section class="panel"><h2>Settings</h2>
+<form method="post" action="/settings"><input type="hidden" name="csrf" value="{{csrf}}">
+<label>Account (empty = auto-select if exactly one)<input name="account" value="{{config.account}}" placeholder="+49123456789"></label>
+<label>Transcription language (empty = auto-detect)<input name="language" value="{{config.language}}" maxlength="3" placeholder="de"></label>
+<label>Reply prefix<input name="prefix" value="{{config.prefix}}" maxlength="150" required></label>
+<label><input type="checkbox" name="translate" {% if config.translate %}checked{% endif %}> Append English translation (multilingual Whisper model)</label>
+<label><input type="checkbox" name="groups" {% if config.groups %}checked{% endif %}> Reply in group chats (consent of members recommended)</label>
+<label><input type="checkbox" name="paused" {% if config.paused %}checked{% endif %}> Pause processing; keep receiving audio into queue</label>
+<label><input type="checkbox" name="history" {% if config.history %}checked{% endif %}> Retain completed transcripts for up to 7 days</label>
+<button class="primary">Save settings</button></form>
+</section></div>
+<section class="panel"><h2>Recent jobs</h2><p class="muted">Latest 50 audio attachments. Refresh history to update this table. Review uncertain deliveries in Signal before retrying.</p>
+<div class="scroll"><table><thead><tr><th>Received (UTC)</th><th>Chat</th><th>Status</th><th>Details</th><th>Actions</th></tr></thead><tbody>
+{% for job in jobs %}<tr><td>{{job.created|utc}}</td><td>{{'Group' if job.recipient.startswith('group.') else job.recipient}}<br><small>{{job.id[:10]}}</small></td><td><strong class="{{'bad' if job.status in ('failed','uncertain') else 'good' if job.status=='done' else ''}}">{{job.status}}</strong><br><small>{{job.attempts}} attempts</small></td><td>{{job.error or ''}}{% if job.body and config.history %}<details><summary>Transcript / translation</summary><pre>{{job.body}}</pre></details>{% endif %}{% if job.status=='done' and not job.cleaned %}<small>Attachment cleanup pending</small>{% endif %}</td><td><div class="actions">
+{% if job.status in ('failed','uncertain') %}<form method="post" action="/jobs/{{job.id}}/retry" onsubmit="return confirm('Check the original chat first. Retry may send a duplicate message. Continue?')"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="confirm" value="yes"><button>Retry</button></form>{% endif %}
+{% if job.status in ('failed','uncertain','queued','ready') %}<form method="post" action="/jobs/{{job.id}}/discard" onsubmit="return confirm('Discard this job?')"><input type="hidden" name="csrf" value="{{csrf}}"><button>Discard</button></form>{% endif %}
+</div></td></tr>{% else %}<tr><td colspan="5" class="muted">No audio messages received yet.</td></tr>{% endfor %}
+</tbody></table></div></section>
+</main>
+<script>
+const put=(id,value)=>document.getElementById(id).textContent=value;
+async function refresh(){
+ try{
+  const res=await fetch('/api/status',{cache:'no-store'});
+  if(!res.ok)throw Error('Unavailable');
+  const d=await res.json(), r=d.roles.receiver||{}, w=d.roles.worker||{}, c=d.counts;
+  put('signal',d.ready?'Connected':'Not ready');document.getElementById('signal').className='big '+(d.ready?'good':'bad');
+  put('account',r.account||'No active account');put('receiver',r.state||'starting');put('receiverDetail',r.detail||'');
+  put('worker',w.state||'starting');put('workerDetail',w.detail||'');put('pong',d.last_pong);put('event',d.last_event);
+  put('pending',(c.queued||0)+(c.ready||0)+(c.processing||0)+(c.sending||0));
+  put('failed',(c.failed||0)+(c.uncertain||0));put('done',c.done||0);put('success',d.last_success);
+  put('accounts',d.accounts.join(', ')||'None');put('refreshState','Updated '+new Date().toLocaleTimeString());
+ }catch(e){put('signal','Dashboard offline');document.getElementById('signal').className='big bad';put('refreshState','Status unavailable; retrying automatically.');}
+ finally{setTimeout(refresh,5000);}
+}
+setTimeout(refresh,5000);
+</script></body></html>

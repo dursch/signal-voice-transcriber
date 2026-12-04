@@ -1,3 +1,5 @@
-faster-whisper
-requests
-websocket-client
+faster-whisper==1.2.1
+requests==2.32.5
+websocket-client==1.9.0
+Flask==3.1.2
+waitress==3.0.2
