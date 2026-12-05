@@ -13,10 +13,10 @@ from flask import Flask, Response, abort, jsonify, redirect, render_template, re
 from waitress import serve
 
 import store
-from app import API, MODEL, COMPUTE, DEVICE, NUMBER, TOKEN_FILE, healthy
+from app import API, MODEL, COMPUTE, DEVICE, NUMBER, TOKEN_FILE, WEB_HOST, WEB_PORT, DEMO, MAX_AUDIO, healthy
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 16384
+app.config["MAX_CONTENT_LENGTH"] = MAX_AUDIO + 65536 if DEMO else 16384
 
 def password():
     return os.getenv("DASHBOARD_PASSWORD") or TOKEN_FILE.read_text().strip()
@@ -58,7 +58,7 @@ def snapshot():
     receiver = roles.get("receiver", {})
     ready = healthy() and receiver.get("state") == "connected" and time.time() - pong < 45 and time.time() - rpc < 90
     return {
-        "ready": ready, "live": healthy(), "roles": roles, "counts": counts,
+        "ready": ready, "demo": DEMO, "live": healthy(), "roles": roles, "counts": counts,
         "last_pong": utc(pong) if pong else "Never",
         "last_rpc": utc(rpc) if rpc else "Never",
         "last_event": utc(store.meta("last_event")), "last_success": utc(store.meta("last_success")),
@@ -83,7 +83,7 @@ def status():
 def page(qr=None, notice=None):
     data, rows = snapshot()
     return render_template("dashboard.html", data=data, jobs=rows, config=store.settings(),
-                           csrf=csrf(), model=MODEL, device=DEVICE, compute=COMPUTE, qr=qr, notice=notice)
+                           csrf=csrf(), model=MODEL, device=DEVICE, compute=COMPUTE, qr=qr, notice=notice, demo=DEMO)
 
 @app.get("/")
 def home():
@@ -95,17 +95,25 @@ def settings():
     account = request.form.get("account", "").strip()
     language = request.form.get("language", "").strip().lower()
     prefix = request.form.get("prefix", "").strip()
+    target = request.form.get("translation_target", "en" if "translate" in request.form else "")
+    if target not in ("", "en", "de"):
+        return page(notice="Invalid translation target."), 400
+    if DEMO:
+        account = ""
     if (account and not NUMBER.fullmatch(account)) or (language and not re.fullmatch(r"[a-z]{2,3}", language)) or not prefix or len(prefix) > 150:
         return page(notice="Invalid account, language or prefix."), 400
-    config.update(account=account, language=language, prefix=prefix,
-                  **{name: name in request.form for name in ("translate", "groups", "paused", "history")})
+    config.pop("translate", None)
+    config.update(account=account, language=language, prefix=prefix, translation_target=target,
+                  **{name: name in request.form for name in ("groups", "paused", "history")})
     store.save_settings(config)
-    if not config["history"]:
+    if not config["history"] and not DEMO:
         store.prune(False)
     return redirect(url_for("home"), 303)
 
 @app.post("/pair")
 def pair():
+    if DEMO:
+        abort(404)
     try:
         response = requests.get(API + "/v1/qrcodelink", params={"device_name": "Signal Transcriber"}, timeout=(5, 25))
         response.raise_for_status()
@@ -122,6 +130,28 @@ def pair():
                     notice="Scan once using Signal > Settings > Linked devices. Then return to the overview.")
     except (requests.RequestException, ValueError):
         return page(notice="Pairing QR could not be generated. Check Signal API logs and try again."), 502
+
+@app.post("/demo/sample")
+def demo_sample():
+    if not DEMO:
+        abort(404)
+    from demo import enqueue_sample
+    enqueue_sample()
+    return redirect(url_for("home"), 303)
+
+@app.post("/demo/audio")
+def demo_audio():
+    if not DEMO:
+        abort(404)
+    from demo import enqueue_audio
+    audio = request.files.get("audio")
+    if not audio or not audio.filename:
+        return page(notice="Choose an audio file."), 400
+    try:
+        enqueue_audio(audio.stream, MAX_AUDIO)
+    except ValueError:
+        return page(notice="Audio is empty or larger than 50 MiB."), 400
+    return redirect(url_for("home"), 303)
 
 @app.post("/jobs/<key>/<action>")
 def job_action(key, action):
@@ -143,4 +173,4 @@ def restart():
     return Response("Bot restarting. Reopen the dashboard in a few seconds.", 200, content_type="text/plain")
 
 def run():
-    serve(app, host="0.0.0.0", port=8080, threads=6, channel_timeout=60)
+    serve(app, host=WEB_HOST, port=WEB_PORT, threads=6, channel_timeout=60, max_request_body_size=app.config["MAX_CONTENT_LENGTH"])

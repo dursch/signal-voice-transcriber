@@ -14,7 +14,7 @@ DEFAULTS = {
     "account": os.getenv("SIGNAL_NUMBER", "").strip().replace("+1234567890", ""),
     "language": os.getenv("TRANSCRIBE_LANGUAGE", "").strip(),
     "prefix": os.getenv("TRANSCRIBE_PREFIX", "Automatic transcription:"),
-    "translate": False,
+    "translation_target": "",
     "groups": False,
     "paused": False,
     "history": False,
@@ -55,7 +55,10 @@ def init():
 
 def settings():
     with db() as c:
-        return {**DEFAULTS, **json.loads(c.execute("SELECT value FROM settings WHERE id=1").fetchone()[0])}
+        stored = json.loads(c.execute("SELECT value FROM settings WHERE id=1").fetchone()[0])
+        if "translation_target" not in stored:
+            stored["translation_target"] = "en" if stored.get("translate") else ""
+        return {**DEFAULTS, **stored}
 
 def save_settings(value):
     with db() as c:

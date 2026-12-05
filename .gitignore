@@ -27,3 +27,6 @@ venv/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Native development data
+local-data/

@@ -76,8 +76,45 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(client.post("/settings",auth=auth,data={"prefix":"Test"}).status_code,403)
             result = client.post("/settings",auth=auth,data={"csrf":dashboard.csrf(),"prefix":"Test","translate":"on"})
             self.assertEqual(result.status_code,303)
-            self.assertTrue(store.settings()["translate"])
+            self.assertEqual(store.settings()["translation_target"], "en")
             self.assertEqual(store.settings()["prefix"],"Test")
+
+    def test_german_translation_and_original_language(self):
+        from types import SimpleNamespace
+        model = Mock()
+        model.transcribe.return_value = ([SimpleNamespace(text="Hello world")], SimpleNamespace(language="en"))
+        with patch("translation.english_to_german", return_value="Hallo Welt") as translate:
+            result = app.inference(model, "fake.wav", {**store.settings(), "translation_target": "de"})
+        self.assertIn("Hello world", result)
+        self.assertIn("Hallo Welt", result)
+        translate.assert_called_once_with("Hello world")
+        model.transcribe.assert_called_once()
+
+    def test_translation_failure_keeps_original(self):
+        from types import SimpleNamespace
+        model = Mock()
+        model.transcribe.return_value = ([SimpleNamespace(text="Hello world")], SimpleNamespace(language="en"))
+        with patch("translation.english_to_german", side_effect=RuntimeError):
+            result = app.inference(model, "fake.wav", {**store.settings(), "translation_target": "de"})
+        self.assertIn("Hello world", result)
+        self.assertIn("Translation unavailable", result)
+
+    def test_demo_sample_routes_never_send_to_signal(self):
+        with patch("dashboard.DEMO", True), patch("dashboard.password", return_value="test-password"):
+            client = dashboard.app.test_client()
+            auth = ("admin", "test-password")
+            self.assertEqual(client.post("/pair", auth=auth, data={"csrf":dashboard.csrf()}).status_code,404)
+            self.assertEqual(client.post("/demo/sample", auth=auth, data={"csrf":dashboard.csrf()}).status_code,303)
+        from demo import DEMO_ACCOUNT, sample_body
+        job = store.claim(DEMO_ACCOUNT)
+        self.assertTrue(job["attachment"].startswith("sample-"))
+        self.assertIn("Deutsche Übersetzung", sample_body({"prefix":"Test", "translation_target":"de"}))
+        store.update(job["id"], status="ready", body="simulated")
+        job = store.claim(DEMO_ACCOUNT)
+        with patch("app.DEMO", True), patch("app.requests.post") as post:
+            app.deliver(job, store.settings())
+            post.assert_not_called()
+        self.assertEqual(store.overview()[0], {"done":1})
 
     def test_group_pending_respects_disabled_setting(self):
         event = {"envelope":{"sourceNumber":AUTHOR,"dataMessage":{"timestamp":123,

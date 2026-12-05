@@ -25,7 +25,11 @@ DEVICE = os.getenv("WHISPER_DEVICE", "cpu")
 COMPUTE = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
 WORKER_TIMEOUT = max(120, int(os.getenv("WORKER_TIMEOUT", "1800")))
 MAX_AUDIO = 50 * 1024 * 1024
-TOKEN_FILE = Path("/data/admin-token")
+TOKEN_FILE = Path(os.getenv("ADMIN_TOKEN_FILE", str(store.DB.parent / "admin-token")))
+WEB_HOST = os.getenv("DASHBOARD_HOST", "0.0.0.0")
+WEB_PORT = int(os.getenv("DASHBOARD_INTERNAL_PORT", "8080"))
+DEMO = os.getenv("DEMO_MODE") == "1"
+LOCAL = os.getenv("LOCAL_MODE") == "1"
 NUMBER = re.compile(r"^\+[1-9]\d{5,14}$")
 
 def api_path(path):
@@ -43,6 +47,14 @@ def accounts():
     return sorted(set(x for x in numbers if isinstance(x, str) and NUMBER.fullmatch(x)))
 
 def receiver():
+    if DEMO:
+        from demo import DEMO_ACCOUNT
+        while True:
+            store.meta("accounts", json.dumps([DEMO_ACCOUNT]))
+            store.meta("last_rpc", time.time())
+            store.meta("last_pong", time.time())
+            store.heartbeat("receiver", "connected", "Simulated receiver (no Signal connection)", DEMO_ACCOUNT)
+            time.sleep(2)
     delay = 2
     while True:
         ws = None
@@ -156,14 +168,37 @@ def inference(model, filename, config):
     if not original:
         return ""
     body = config["prefix"] + "\n" + original
-    if config["translate"] and info.language != "en":
-        segments, _ = model.transcribe(filename, task="translate", **kwargs)
-        english = " ".join(s.text.strip() for s in segments).strip()
-        if english:
-            body += "\n\nEnglish translation:\n" + english
+    target = config.get("translation_target", "en" if config.get("translate") else "")
+    if target and info.language != target:
+        try:
+            english = original
+            if info.language != "en":
+                segments, _ = model.transcribe(filename, task="translate", **kwargs)
+                english = " ".join(s.text.strip() for s in segments).strip()
+            if not english:
+                raise ValueError("Empty English translation")
+            if target == "de":
+                from translation import english_to_german
+                translated = english_to_german(english)
+                label = "Deutsche Übersetzung:"
+            else:
+                translated = english
+                label = "English translation:"
+            if not translated.strip():
+                raise ValueError("Empty translation")
+            body += "\n\n" + label + "\n" + translated
+        except Exception as exc:
+            # An optional translation must never prevent delivery of the transcript.
+            LOG.warning("Optional translation failed: %s", type(exc).__name__)
+            body += "\n\n[Translation unavailable / Übersetzung nicht verfügbar]"
     return body
 
 def deliver(job, config):
+    if DEMO:
+        store.update(job["id"], status="done", error=None, body=job["body"])
+        store.meta("last_success", time.time())
+        LOG.info("Simulated delivery; no Signal message sent")
+        return
     # Sending is a non-idempotent external side effect. A timeout or partial
     # group failure is ambiguous and must never trigger an automatic resend.
     payload = {"number": job["account"], "recipients": [job["recipient"]], "message": job["body"],
@@ -188,6 +223,14 @@ def cleanup():
     job = store.cleanup_candidate()
     if not job:
         return
+    if DEMO:
+        from demo import remove_audio
+        try:
+            remove_audio(job["attachment"])
+            store.update(job["id"], cleaned=1)
+        except OSError:
+            store.update(job["id"], cleanup_due=time.time() + 60)
+        return
     try:
         response = requests.delete(api_path("/v1/attachments/" + quote(job["attachment"], safe="")), timeout=(5, 15))
         if response.status_code != 404:
@@ -204,7 +247,7 @@ def worker():
         store.heartbeat("worker", "idle", "Model loaded" if model is not None else "Model loads on first job")
         config = store.settings()
         if time.monotonic() - last_prune > 60:
-            store.prune(config["history"])
+            store.prune(config["history"] or DEMO)
             last_prune = time.monotonic()
         cleanup()
         status = store.runtime().get("receiver", {})
@@ -226,7 +269,16 @@ def worker():
             store.heartbeat("worker", "downloading")
             with tempfile.TemporaryDirectory(prefix="signal-audio-") as directory:
                 filename = str(Path(directory) / "audio")
-                download(job["attachment"], filename)
+                if DEMO:
+                    from demo import copy_audio, sample_body
+                    if job["attachment"].startswith("sample-"):
+                        store.heartbeat("worker", "transcribing", "Simulated transcript")
+                        body = sample_body(config)
+                        store.update(job["id"], status="ready", body=body, error=None, due=time.time())
+                        continue
+                    copy_audio(job["attachment"], filename)
+                else:
+                    download(job["attachment"], filename)
                 if model is None:
                     store.heartbeat("worker", "loading-model", MODEL)
                     from faster_whisper import WhisperModel
@@ -278,13 +330,13 @@ def supervise():
                 return 1
             if store.meta("restart") != restart_marker:
                 LOG.info("Dashboard requested bot restart")
-                return 0
+                return 75 if LOCAL else 0
             if time.monotonic() - start > 60:
                 if not healthy():
                     LOG.error("Worker/receiver heartbeat expired; restarting bot")
                     return 1
                 try:
-                    requests.get("http://127.0.0.1:8080/healthz", timeout=3).raise_for_status()
+                    requests.get(f"http://127.0.0.1:{WEB_PORT}/healthz", timeout=3).raise_for_status()
                     failed_probes = 0
                 except requests.RequestException:
                     failed_probes += 1

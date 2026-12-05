@@ -22,7 +22,7 @@ ssh -L 8080:127.0.0.1:8080 user@server
 
 Select **Generate pairing QR** and scan it from Signal > Settings > Linked devices > Add device. Return to the overview. If exactly one account is linked and no number is configured, it is selected automatically. Otherwise enter its international phone number in Settings. Send a voice message from another account to test. The first job downloads and initializes the model; this may take several minutes.
 
-The dashboard shows receiver/worker state, last pong/event/success, pending and failed counts, recent jobs, pairing, persistent settings, retry/discard and bot restart. Optional English translations use Whisper's local translate task; no external translation provider. Group replies and completed transcript retention are opt-in; direct replies are enabled once linked. Only incoming audio MIME types are processed, not outgoing sync, view-once or disappearing messages. Use the service with the knowledge of conversation participants.
+The dashboard shows receiver/worker state, last pong/event/success, pending and failed counts, recent jobs, pairing, persistent settings, retry/discard and bot restart. Optional English and German translations run locally. Whisper translates to English; German uses an additional English-to-German Argos model. For other source languages, English is an intermediate step. Group replies and completed transcript retention are opt-in; direct replies are enabled once linked. Only incoming audio MIME types are processed, not outgoing sync, view-once or disappearing messages. Use the service with the knowledge of conversation participants.
 
 ## Upgrade from main
 
@@ -60,7 +60,7 @@ Keep the existing bind-mounted directories; don't delete signal-data. A one-shot
 | DASHBOARD_PORT | 8080 |
 | WORKER_TIMEOUT | 1800 seconds |
 
-Whisper translation targets English only; use a multilingual non-turbo model if translation is enabled. GPU deployments require a compatible CUDA-enabled runtime/image; the supplied image is intended for CPU. Audio downloads are capped at 50 MiB. Keep enough disk for the Signal attachment store and model cache. Transcripts are retained in pending/failed/uncertain jobs until delivered or discarded. Successful text is cleared by default or retained for up to seven days with history enabled. Completed metadata is kept 30 days, dedup IDs at least 90 days; failed/uncertain jobs require review. Unprocessed non-audio, skipped and discarded attachments may remain in signal-data; this implementation does not purge unrelated attachments. SQLite deletion is not forensic erasure.
+Select Off, English or Deutsch in the dashboard. Source language auto-detection also supports German. Use a multilingual non-turbo Whisper model for translation from non-English audio. German translation lazily downloads an Argos English-to-German model; audio and text remain local. Model downloads require internet access the first time. If translation fails, the original transcript is still delivered with an explicit warning. GPU deployments require a compatible CUDA-enabled runtime/image; the supplied image is intended for CPU. Audio downloads are capped at 50 MiB. Keep enough disk for the Signal attachment store and model cache. Transcripts are retained in pending/failed/uncertain jobs until delivered or discarded. Successful text is cleared by default or retained for up to seven days with history enabled. Completed metadata is kept 30 days, dedup IDs at least 90 days; failed/uncertain jobs require review. Unprocessed non-audio, skipped and discarded attachments may remain in signal-data; this implementation does not purge unrelated attachments. SQLite deletion is not forensic erasure.
 
 ## Operations
 
@@ -82,3 +82,43 @@ If paired but no voice messages arrive, check the last event/pong and send a voi
 Tests: from the repository root, `python -m unittest discover -s bot/tests -v` (standard library only). They cover the durable queue, event filtering, deduplication and recovery. The CI additionally builds the bot and runs mocked API and authenticated dashboard tests inside the image. Live pairing/delivery and Docker image deployment must be verified against a real Signal account.
 
 MIT license. Uses [signal-cli-rest-api](https://github.com/bbernhard/signal-cli-rest-api) and [faster-whisper](https://github.com/SYSTRAN/faster-whisper). The pairing UX was inspired by [FriedrichVoelker/signal-transcriber](https://github.com/FriedrichVoelker/signal-transcriber); no code from that project is copied.
+
+## Native development on Windows (no Docker)
+
+Install 64-bit Python 3.11 (including the Windows Python launcher). From a checkout of the rework branch, double-click `run-local.cmd` or run:
+
+```powershell
+.\run-local.cmd
+```
+
+The script creates a virtual environment, installs dependencies and starts the dashboard and workers in the foreground. Open http://127.0.0.1:8080 and use the admin password printed in the terminal. Ctrl+C stops the bot. No linked account, Signal server, Docker, Java or model download is required for the **Inject sample message** button. Select **Transcribe audio** to run real Whisper on a local audio file; models download on first use. Simulated replies are visible in the dashboard and are never sent to Signal. Demo transcripts are kept for up to seven days in `local-data/demo` (delete that directory when stopped to reset it). Uploaded audio is removed after processing; discarded or failed uploads may need manual cleanup. Use the existing history refresh button to see completed jobs.
+
+After installing dependencies, start directly without reinstalling:
+
+```powershell
+.\.venv\Scripts\python.exe run_local.py --model small
+```
+
+The launcher uses `small` by default for faster development. Change the port with `--port 8081`. For Linux/macOS, create a venv with `python3 -m venv .venv`, install `bot/requirements.txt`, and run `python run_local.py` inside it.
+
+### Live development (optional)
+
+The Python bot can run natively on Windows against an existing trusted signal-cli-rest-api 0.102+ server in JSON-RPC manual receive mode. The Signal API itself still needs to run somewhere (for example Linux/WSL/Docker). Do not expose that unauthenticated REST API to the public internet. Use a private local endpoint or SSH tunnel. Stop any other bot consuming the same account first.
+
+```powershell
+.\.venv\Scripts\python.exe run_local.py --signal-api http://127.0.0.1:8090
+```
+
+This explicitly enables real replies, uses separate `local-data/live` state and allows real QR pairing. Keep the API port distinct from the dashboard port. Use a test account if possible. The native launcher restarts the supervisor after failures and dashboard restart requests; Ctrl+C stops it. It does not control or restart the external Signal API.
+
+### Debugging in VS Code
+
+Open the repository, select the `.venv` Python interpreter and choose **Local demo (debug subprocesses)** in Run and Debug. This starts the same processes with `--no-restart` so failures are visible to the debugger. Set breakpoints in `bot/app.py`, `bot/store.py`, or `bot/dashboard.py`. You can also run `run_local.py --role worker` (or receiver/dashboard) separately for targeted debugging; do not start two workers/receivers against the same database. The launcher defaults to loopback binding and never reuses production data.
+
+Run tests locally:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s bot/tests -v
+$env:PYTHONPATH = "bot"
+.\.venv\Scripts\python.exe -m unittest discover -s bot/integration_tests -v
+```

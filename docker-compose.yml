@@ -54,6 +54,7 @@ services:
       WORKER_TIMEOUT: ${WORKER_TIMEOUT:-1800}
       DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
       HF_HOME: /cache/huggingface
+      ARGOS_PACKAGES_DIR: /cache/huggingface/argos-packages
     volumes:
       - ./bot-data:/data
       - ./hf-cache:/cache/huggingface
