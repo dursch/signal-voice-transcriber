@@ -1,7 +1,7 @@
-name: Rework tests
+name: Tests
 on:
   push:
-    branches: [rework]
+    branches: [main, rework]
   pull_request:
     branches: [main]
 permissions:

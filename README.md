@@ -2,12 +2,24 @@
 
 Self-hosted transcription of incoming Signal audio messages, with automatic replies to the original conversation, local faster-whisper inference and an authenticated operations dashboard.
 
-## Quick start
+## Quick start on Windows (local testing)
+
+With 64-bit Python 3.11 and Git installed, run:
+
+```powershell
+git clone https://github.com/dursch/signal-voice-transcriber.git
+cd signal-voice-transcriber
+.\run-local.cmd
+```
+
+Open http://127.0.0.1:8080 and sign in as `admin` with the password printed in the terminal. No Docker or Signal account is needed in demo mode. See [native development on Windows](#native-development-on-windows-no-docker) for audio uploads, live testing and debugging.
+
+## Production quick start (Docker)
 
 Install Docker Engine and Docker Compose, then:
 
 ```sh
-git clone -b rework https://github.com/dursch/signal-voice-transcriber.git
+git clone https://github.com/dursch/signal-voice-transcriber.git
 cd signal-voice-transcriber
 cp .env.example .env
 docker compose up -d --build
@@ -24,7 +36,7 @@ Select **Generate pairing QR** and scan it from Signal > Settings > Linked devic
 
 The dashboard shows receiver/worker state, last pong/event/success, pending and failed counts, recent jobs, pairing, persistent settings, retry/discard and bot restart. Optional English and German translations run locally. Whisper translates to English; German uses an additional English-to-German Argos model. For other source languages, English is an intermediate step. Group replies and completed transcript retention are opt-in; direct replies are enabled once linked. Only incoming audio MIME types are processed, not outgoing sync, view-once or disappearing messages. Use the service with the knowledge of conversation participants.
 
-## Upgrade from main
+## Upgrade from the original version
 
 Stop the old deployment before starting the new one. In the existing checkout:
 
@@ -32,7 +44,8 @@ Stop the old deployment before starting the new one. In the existing checkout:
 docker compose down
 # Back up .env, signal-data/, bot-data/ and hf-cache/ securely while stopped.
 git fetch origin
-git switch rework
+git switch main
+git pull --ff-only origin main
 docker compose up -d --build
 docker compose exec bot cat /data/admin-token
 ```
@@ -85,7 +98,7 @@ MIT license. Uses [signal-cli-rest-api](https://github.com/bbernhard/signal-cli-
 
 ## Native development on Windows (no Docker)
 
-Install 64-bit Python 3.11 (including the Windows Python launcher). From a checkout of the rework branch, double-click `run-local.cmd` or run:
+Install 64-bit Python 3.11 (including the Windows Python launcher). From a checkout of the repository, double-click `run-local.cmd` or run:
 
 ```powershell
 .\run-local.cmd
