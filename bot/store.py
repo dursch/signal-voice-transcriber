@@ -195,6 +195,14 @@ def retry(key):
                          attempts=0, due=?, updated=?, error=NULL WHERE id=? AND status IN ('failed','uncertain')""",
                          (time.time(), time.time(), key)).rowcount
 
+def confirm_delivered(key, keep_history=False):
+    """Manual reconciliation after the operator verifies the message in Signal."""
+    with db() as c:
+        return c.execute("""UPDATE jobs SET status='done', error=NULL,
+                         body=CASE WHEN ? THEN body ELSE NULL END, updated=?
+                         WHERE id=? AND status='uncertain'""",
+                         (int(keep_history), time.time(), key)).rowcount
+
 def discard(key):
     with db() as c:
         return c.execute("""UPDATE jobs SET status='discarded', body=NULL, error=NULL, cleaned=1, updated=?

@@ -193,6 +193,36 @@ def inference(model, filename, config):
             body += "\n\n[Translation unavailable / Übersetzung nicht verfügbar]"
     return body
 
+def send_confirmation(response):
+    """Validate the single-recipient /v2/send result without logging private data."""
+    if response.status_code != 201:
+        return f"unexpected HTTP {response.status_code}"
+    try:
+        result = response.json()
+    except ValueError:
+        return "HTTP 201 with invalid JSON"
+    # REST API 0.102 returns []SendMessageResponse, one element for our single
+    # recipient. Older integrations returned an object; accept that as well.
+    if isinstance(result, dict):
+        result = [result]
+    if not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict):
+        return "HTTP 201 with unexpected result shape"
+    entry = result[0]
+    if entry.get("errors"):
+        errors = entry["errors"]
+        recipients = errors.get("recipients", []) if isinstance(errors, dict) else []
+        reasons = sorted({r["reason"] for r in recipients
+                          if isinstance(r, dict) and isinstance(r.get("reason"), str)
+                          and re.fullmatch(r"[A-Z_]{1,64}", r["reason"])}) if isinstance(recipients, list) else []
+        return "Signal reported recipient errors" + (": " + ", ".join(reasons) if reasons else "")
+    stamp = entry.get("timestamp")
+    if type(stamp) is int and stamp > 0:
+        return None
+    if isinstance(stamp, str) and re.fullmatch(r"[0-9]{1,20}", stamp) and int(stamp) > 0:
+        return None
+    return "HTTP 201 without a valid send timestamp"
+
+
 def deliver(job, config):
     if DEMO:
         store.update(job["id"], status="done", error=None, body=job["body"])
@@ -209,11 +239,12 @@ def deliver(job, config):
             store.update(job["id"], status="failed", error=f"Signal rejected send (HTTP {response.status_code}); inspect Signal API logs")
             return
         response.raise_for_status()
-        result = response.json()
-        if not isinstance(result, dict) or not result.get("timestamp") or result.get("errors"):
-            raise ValueError("Missing confirmation or partial delivery")
-    except (requests.RequestException, ValueError) as exc:
-        store.update(job["id"], status="uncertain", error="Delivery not confirmed (" + type(exc).__name__ + "); check chat before retrying")
+        problem = send_confirmation(response)
+    except requests.RequestException as exc:
+        problem = "transport error: " + type(exc).__name__
+    if problem:
+        LOG.warning("Delivery not confirmed: %s", problem)
+        store.update(job["id"], status="uncertain", error="Delivery not confirmed: " + problem + "; check chat before retrying")
         return
     store.update(job["id"], status="done", error=None, body=job["body"] if config["history"] else None)
     store.meta("last_success", time.time())

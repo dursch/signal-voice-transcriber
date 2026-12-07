@@ -40,7 +40,7 @@ class RuntimeTests(unittest.TestCase):
     def test_successful_delivery_and_cleanup(self, post):
         job = self.job()
         post.return_value.status_code = 201
-        post.return_value.json.return_value = {"timestamp":"1234"}
+        post.return_value.json.return_value = [{"timestamp":"1234"}]
         app.deliver(job, store.settings())
         self.assertEqual(store.overview()[0], {"done":1})
         self.assertEqual(post.call_args.kwargs["json"]["quote_timestamp"],123)
@@ -62,9 +62,42 @@ class RuntimeTests(unittest.TestCase):
     def test_partial_send_is_uncertain(self, post):
         job = self.job()
         post.return_value.status_code = 201
-        post.return_value.json.return_value = {"timestamp":"1234","errors":{"recipient":"failed"}}
+        post.return_value.json.return_value = [{"timestamp":"1234","errors":{"recipients":[{"reason":"NETWORK_FAILURE","number":AUTHOR}]}}]
         app.deliver(job, store.settings())
         self.assertEqual(store.overview()[0], {"uncertain":1})
+
+    def test_send_confirmation_shapes(self):
+        response = Mock(status_code=201)
+        for good in ({"timestamp":"1234"}, [{"timestamp":"1234"}], [{"timestamp":1234}]):
+            response.json.return_value = good
+            self.assertIsNone(app.send_confirmation(response))
+        for bad in ([], None, {}, [{"timestamp":"0"}], [{"timestamp":True}],
+                    [{"timestamp":"1234"},{"timestamp":"1235"}],
+                    [{"timestamp":"1234","errors":{"recipients":[{"reason":"NETWORK_FAILURE","number":AUTHOR}]}}]):
+            response.json.return_value = bad
+            self.assertIsNotNone(app.send_confirmation(response))
+            self.assertNotIn(AUTHOR, app.send_confirmation(response))
+        response.json.side_effect = ValueError("private response")
+        self.assertEqual(app.send_confirmation(response), "HTTP 201 with invalid JSON")
+
+    @patch("app.requests.post")
+    def test_manual_confirm_does_not_resend(self, post):
+        job = self.job()
+        post.return_value.status_code = 201
+        post.return_value.json.return_value = []
+        app.deliver(job, store.settings())
+        self.assertEqual(store.overview()[0], {"uncertain":1})
+        with patch("dashboard.password", return_value="test-password"):
+            client = dashboard.app.test_client()
+            route = "/jobs/" + job["id"] + "/confirm-delivered"
+            auth = ("admin", "test-password")
+            self.assertEqual(client.post(route, auth=auth, data={"csrf":dashboard.csrf()}).status_code,400)
+            self.assertEqual(client.post(route, auth=auth, data={"csrf":dashboard.csrf(),"confirm":"yes"}).status_code,303)
+        self.assertEqual(store.overview()[0], {"done":1})
+        self.assertIsNone(store.overview()[1][0]["body"])
+        self.assertIsNotNone(store.cleanup_candidate())
+        self.assertIsNone(store.claim(ACCOUNT))
+        post.assert_called_once()
 
     def test_dashboard_auth_and_csrf(self):
         with patch("dashboard.password", return_value="test-password"):

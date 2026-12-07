@@ -161,6 +161,10 @@ def job_action(key, action):
         if request.form.get("confirm") != "yes":
             abort(400)
         store.retry(key)
+    elif action == "confirm-delivered":
+        if request.form.get("confirm") != "yes":
+            abort(400)
+        store.confirm_delivered(key, store.settings()["history"] or DEMO)
     elif action == "discard":
         store.discard(key)
     else:
