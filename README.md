@@ -56,10 +56,13 @@ Keep the existing bind-mounted directories; don't delete signal-data. A one-shot
 
 - Signal API 0.102 with JSON_RPC_RECEIVE_MODE=manual, introduced in [release 0.102](https://github.com/bbernhard/signal-cli-rest-api/releases/tag/0.102). Messages arriving while no subscriber is attached can remain queued on Signal's servers within its retention limits. This does not guarantee exactly-once receipt or cover every failure between upstream receipt and the SQLite commit.
 - Independent receiver, worker and web server processes. The receiver durably records each audio job before the worker downloads or transcribes it.
-- WebSocket ping/pong, finite timeouts and reconnect backoff, periodic RPC account checks and a fresh receive subscription every ten minutes. Idle chats are normal. A pong validates the API transport, not Signal server connectivity.
+- WebSocket ping/pong, finite timeouts and reconnect backoff, periodic RPC account checks. Routine resubscription is disabled by default to avoid subscription churn; set RECEIVE_REFRESH_SECONDS if needed. Idle chats are normal. A pong validates the API transport, not Signal server connectivity. The dashboard shows **Receive unverified** after one hour without Signal events (not an outage diagnosis).
 - SQLite WAL, unique dedup keys, retry backoff (up to six transcription/download attempts), persistent outbox, restart recovery and attachment cleanup only after successful delivery/no speech.
 - If a send times out, has a partial result, or the worker dies during sending, it becomes **uncertain**. Verify the chat: use **Mark delivered** if the transcript already exists, or manually retry if it is absent. Blindly resending could duplicate messages. The send response parser supports the single-element JSON array returned by Signal REST API 0.102; a timestamp confirms API acceptance, not a read receipt. Explicit HTTP 4xx rejections appear as failed.
 - The supervisor exits when a child dies, a receiver/worker heartbeat expires, or the dashboard repeatedly fails its health probe. Docker's restart policy starts it again. Worker phases have a configurable maximum duration (default 30 minutes); increase for slow CPUs or model downloads. The Signal API container has its own RPC health probe (listAccounts, not just a static HTTP health endpoint). Five consecutive probe failures request a graceful S6 container shutdown, allowing Docker to restart it without a Docker socket or privileged container. A live RPC response still cannot prove that Signal is delivering new messages; verify with an actual voice note.
+- Recovery for the upstream manual-mode subscription bug ([#910](https://github.com/bbernhard/signal-cli-rest-api/pull/910)): the 0.102 S6 service wrapper watches for the exact internal JSON-RPC disconnect log, and the healthcheck requests a full API container restart instead of trusting the stale subscription map. This is a containment workaround, not a merged upstream patch. An optional fallback after six hours without events restarts only after minimum API uptime and a fresh idle/empty-queue report. Quiet accounts may still trigger this preventive restart; set SIGNAL_IDLE_RECOVERY_SECONDS=0 to disable it. The shared recovery volume contains timestamps and a busy flag, not messages or credentials. Verify the wrapper against future API tags before upgrading.
+- Runtime budgets default to 1.5 CPUs / 2048 MiB for the bot and 0.75 CPUs / 1280 MiB for the API, with no extra container swap; 640 MiB Java heap, bounded Whisper threads, a single worker at lower Linux CPU priority. A cgroup memory limit may cause a worker or container restart rather than host-wide memory growth. These are conservative defaults, not a performance or uptime guarantee.
+- Audio is decoded incrementally with a hard decoded-duration limit (30 minutes by default, configurable); oversized input is marked failed rather than retried indefinitely. When free space drops below the configured reserve, new transcription work waits without consuming attempts; ready replies can still send. The reserve is not a storage quota, and does not limit the upstream attachment store, Docker build cache or a hypervisor thin pool.
 - No Docker socket access, no raw Signal REST API port exposed. The dashboard is published only on localhost. Do not publish Basic Auth over unencrypted public HTTP; use an SSH tunnel or an authenticated HTTPS reverse proxy. Treat backups, linked-device keys, the database and the password file as sensitive.
 
 ## Configuration
@@ -67,15 +70,38 @@ Keep the existing bind-mounted directories; don't delete signal-data. A one-shot
 | Setting | Default |
 | --- | --- |
 | SIGNAL_API_VERSION | 0.102 (must support manual receive mode) |
-| WHISPER_MODEL | medium (existing deployments can retain large-v3) |
+| WHISPER_MODEL | small (existing .env values remain unchanged; increase memory for bigger models) |
 | WHISPER_DEVICE | cpu |
 | WHISPER_COMPUTE_TYPE | int8 |
 | DASHBOARD_PORT | 8080 |
 | WORKER_TIMEOUT | 1800 seconds |
+| WHISPER_CPU_THREADS | 2 |
+| BOT_CPUS / BOT_MEMORY | 1.5 / 2048m |
+| SIGNAL_API_CPUS / SIGNAL_API_MEMORY | 0.75 / 1280m |
+| SIGNAL_JAVA_HEAP | 640m |
+| MAX_AUDIO_SECONDS | 1800 (decoded duration; no truncation) |
+| MIN_FREE_MIB | 1024 (0 disables reserve) |
+| RECEIVE_REFRESH_SECONDS | 0 (routine refresh disabled) |
+| SIGNAL_IDLE_RECOVERY_SECONDS | 21600 (0 disables preventive idle restart) |
 
 Select Off, English or Deutsch in the dashboard. Source language auto-detection also supports German. Use a multilingual non-turbo Whisper model for translation from non-English audio. German translation lazily downloads an Argos English-to-German model; audio and text remain local. Model downloads require internet access the first time. If translation fails, the original transcript is still delivered with an explicit warning. GPU deployments require a compatible CUDA-enabled runtime/image; the supplied image is intended for CPU. Audio downloads are capped at 50 MiB. Keep enough disk for the Signal attachment store and model cache. Transcripts are retained in pending/failed/uncertain jobs until delivered or discarded. Successful text is cleared by default or retained for up to seven days with history enabled. Completed metadata is kept 30 days, dedup IDs at least 90 days; failed/uncertain jobs require review. Unprocessed non-audio, skipped and discarded attachments may remain in signal-data; this implementation does not purge unrelated attachments. SQLite deletion is not forensic erasure.
 
 ## Operations
+
+### Updating a small VM after a resource incident
+
+First check the hypervisor for OOM, I/O errors, thin-pool data/metadata usage and available RAM. On Proxmox, consider a VM CPU quota of two cores and leave memory for the host. A VM resource limit and container limits are complementary; neither proves the physical server is healthy. Do not boot into an overloaded thin pool. Preserve existing signal-data, bot-data, hf-cache, .env and any local CPU Dockerfile override. Stop the bot before a potentially resource-intensive image rebuild, after its active job has finished where possible. If the VM is offline or the filesystem is nearly full, resolve that first.
+
+```sh
+docker compose stop bot
+git pull --ff-only
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps
+docker stats --no-stream
+```
+
+The API must be recreated to apply its new limits and recovery wrapper; merely rebuilding the bot is insufficient. Verify the wrapper startup marker (`docker compose exec -T signal-api cat /tmp/signal-watchdog/started`) and send a fresh test voice note. Do not remove persistent volumes or relink unless the original link is actually invalid.
 
 ```sh
 docker compose ps

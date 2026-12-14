@@ -99,6 +99,46 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(store.claim(ACCOUNT))
         post.assert_called_once()
 
+    def test_decoded_audio_limit(self):
+        import wave
+        filename = str(Path(self.tmp.name) / "short.wav")
+        with wave.open(filename, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(b"\x00\x00" * 32000)
+        self.assertEqual(len(app.bounded_audio(filename, max_seconds=3)), 32000)
+        with self.assertRaises(app.AudioLimitExceeded):
+            app.bounded_audio(filename, max_seconds=1)
+
+    def test_recovery_status_has_no_private_data_and_busy_guard(self):
+        import time
+        path = Path(self.tmp.name) / "receive-health"
+        store.heartbeat("receiver", "connected", account=ACCOUNT)
+        store.heartbeat("worker", "idle")
+        store.meta("last_event", int(time.time()))
+        with patch("app.RECOVERY_FILE", str(path)), patch("app.DEMO", False):
+            app.publish_recovery_status()
+            stamp, event, idle = path.read_text().split()
+            self.assertEqual(idle, "1")
+            self.assertNotIn(ACCOUNT, path.read_text())
+            self.job()
+            app.publish_recovery_status()
+            self.assertEqual(path.read_text().split()[-1], "0")
+
+    def test_stale_receive_is_not_liveness_failure(self):
+        import time
+        store.heartbeat("receiver", "connected", account=ACCOUNT)
+        store.heartbeat("worker", "idle")
+        store.meta("last_pong", time.time())
+        store.meta("last_rpc", time.time())
+        store.meta("last_event", time.time() - 7200)
+        data, _ = dashboard.snapshot()
+        self.assertTrue(data["ready"])
+        self.assertFalse(data["receive_recent"])
+        store.meta("last_event", time.time())
+        self.assertTrue(dashboard.snapshot()[0]["receive_recent"])
+
     def test_dashboard_auth_and_csrf(self):
         with patch("dashboard.password", return_value="test-password"):
             client = dashboard.app.test_client()

@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -20,11 +21,22 @@ import store
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 LOG = logging.getLogger("transcriber")
 API = os.getenv("SIGNAL_API_URL", "http://signal-api:8080").rstrip("/")
-MODEL = os.getenv("WHISPER_MODEL", "medium")
+MODEL = os.getenv("WHISPER_MODEL", "small")
 DEVICE = os.getenv("WHISPER_DEVICE", "cpu")
 COMPUTE = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
 WORKER_TIMEOUT = max(120, int(os.getenv("WORKER_TIMEOUT", "1800")))
 MAX_AUDIO = 50 * 1024 * 1024
+CPU_THREADS = max(1, int(os.getenv("WHISPER_CPU_THREADS", "2")))
+MAX_AUDIO_SECONDS = max(1, int(os.getenv("MAX_AUDIO_SECONDS", "1800")))
+MIN_FREE_MIB = max(0, int(os.getenv("MIN_FREE_MIB", "1024")))
+RECOVERY_FILE = os.getenv("SIGNAL_RECOVERY_FILE", "")
+RECEIVE_REFRESH = max(0, int(os.getenv("RECEIVE_REFRESH_SECONDS", "0")))
+
+class AudioLimitExceeded(ValueError):
+    """Permanent input limit; do not retry an oversized recording automatically."""
+
+for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(name, str(CPU_THREADS))
 TOKEN_FILE = Path(os.getenv("ADMIN_TOKEN_FILE", str(store.DB.parent / "admin-token")))
 WEB_HOST = os.getenv("DASHBOARD_HOST", "0.0.0.0")
 WEB_PORT = int(os.getenv("DASHBOARD_INTERNAL_PORT", "8080"))
@@ -84,9 +96,10 @@ def receiver():
             last_rpc = subscribed_at
             while True:
                 now = time.monotonic()
-                # A REST WebSocket can answer ping even when its receive
-                # subscription failed. Re-subscribe periodically and probe RPC.
-                if now - subscribed_at >= 600:
+                # Avoid routine subscription churn: in manual mode the API can
+                # consume a message before the new websocket channel is registered.
+                # A full API recovery is handled independently by the watchdog.
+                if RECEIVE_REFRESH and now - subscribed_at >= RECEIVE_REFRESH:
                     LOG.info("Refreshing Signal receive subscription")
                     break
                 if pending_ping is None and now - last_rpc >= 60:
@@ -127,8 +140,17 @@ def receiver():
                         continue
                     if isinstance(payload, dict) and payload.get("error"):
                         raise ConnectionError("Signal receive subscription returned an error")
-                    store.meta("last_event", time.time())
+                    if not isinstance(payload, dict):
+                        continue
                     count = store.enqueue(payload, account, config)
+                    # Only actual envelopes count as evidence of Signal reception.
+                    params = payload.get("params")
+                    params = params if isinstance(params, dict) else {}
+                    result = params.get("result")
+                    result = result if isinstance(result, dict) else {}
+                    envelope = payload.get("envelope") or params.get("envelope") or result.get("envelope")
+                    if isinstance(envelope, dict):
+                        store.meta("last_event", time.time())
                     if count:
                         LOG.info("Queued %d audio attachment(s)", count)
         except Exception as exc:
@@ -155,11 +177,82 @@ def download(attachment, filename):
             for chunk in response.iter_content(65536):
                 total += len(chunk)
                 if total > MAX_AUDIO:
-                    raise ValueError("Audio exceeds 50 MiB limit")
+                    raise AudioLimitExceeded("Audio exceeds 50 MiB limit")
                 out.write(chunk)
         expected = response.headers.get("Content-Length")
         if not total or (expected and not response.headers.get("Content-Encoding") and int(expected) != total):
             raise ValueError("Incomplete audio")
+
+def bounded_audio(filename, max_seconds=None):
+    """Decode incrementally and enforce a limit on actual PCM, not container metadata."""
+    import av
+    import numpy as np
+    limit = (MAX_AUDIO_SECONDS if max_seconds is None else max_seconds) * 16000
+    pcm = bytearray()
+    samples = 0
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+    with av.open(filename, mode="r") as source:
+        if not source.streams.audio:
+            raise ValueError("No audio stream")
+        # A single decoder thread keeps CPU and transient memory predictable.
+        source.streams.audio[0].codec_context.thread_count = 1
+        for frame in source.decode(audio=0):
+            for out in resampler.resample(frame):
+                samples += out.samples
+                if samples > limit:
+                    raise AudioLimitExceeded("Audio exceeds configured duration limit")
+                pcm.extend(out.to_ndarray().tobytes())
+        for out in resampler.resample(None):
+            samples += out.samples
+            if samples > limit:
+                raise AudioLimitExceeded("Audio exceeds configured duration limit")
+            pcm.extend(out.to_ndarray().tobytes())
+    if not samples:
+        raise ValueError("Empty audio")
+    waveform = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+    waveform /= 32768.0
+    return waveform
+
+
+def storage_available():
+    """Leave a reserve for SQLite and model downloads; never delete private files."""
+    if not MIN_FREE_MIB:
+        return True
+    paths = [store.DB.parent]
+    for name in ("HF_HOME", "ARGOS_PACKAGES_DIR"):
+        if os.getenv(name):
+            paths.append(Path(os.environ[name]))
+    for path in paths:
+        while not path.exists() and path != path.parent:
+            path = path.parent
+        if shutil.disk_usage(path).free < MIN_FREE_MIB * 1024 * 1024:
+            return False
+    return True
+
+
+def publish_recovery_status():
+    """Publish only timestamps and a busy flag, never account IDs or messages."""
+    if not RECOVERY_FILE or DEMO:
+        return
+    path = Path(RECOVERY_FILE)
+    tmp = path.with_suffix(".tmp")
+    try:
+        roles = store.runtime()
+        worker = roles.get("worker", {})
+        receiver = roles.get("receiver", {})
+        now = int(time.time())
+        idle = (worker.get("state") in ("idle", "waiting", "paused", "blocked-storage")
+                and now - worker.get("heartbeat", 0) < 60
+                and receiver.get("state") == "connected"
+                and now - receiver.get("heartbeat", 0) < 30
+                and not store.has_active_jobs())
+        event = int(float(store.meta("last_event") or 0))
+        tmp.write_text(f"{now} {event} {int(idle)}\n", encoding="ascii")
+        tmp.chmod(0o644)
+        os.replace(tmp, path)
+    except (OSError, ValueError):
+        LOG.warning("Could not publish receive recovery status")
+
 
 def inference(model, filename, config):
     kwargs = dict(language=config["language"] or None, vad_filter=True, beam_size=5)
@@ -271,6 +364,11 @@ def cleanup():
         store.update(job["id"], cleanup_due=time.time() + 300)
 
 def worker():
+    if hasattr(os, "nice"):
+        try:
+            os.nice(10)
+        except OSError:
+            LOG.warning("Could not lower worker CPU priority")
     store.recover()
     model = None
     last_prune = 0
@@ -288,8 +386,13 @@ def worker():
             store.heartbeat("worker", "paused" if config["paused"] else "waiting")
             time.sleep(2)
             continue
-        job = store.claim(account, allow_groups=config["groups"])
+        space_ok = storage_available()
+        job = store.claim(account, allow_groups=config["groups"], allow_processing=space_ok)
         if not job:
+            if not space_ok:
+                # Release the model while blocked; retain every pending job.
+                model = None
+                store.heartbeat("worker", "blocked-storage", "Free disk space below configured reserve")
             time.sleep(2)
             continue
         if job["status"] == "sending":
@@ -310,16 +413,23 @@ def worker():
                     copy_audio(job["attachment"], filename)
                 else:
                     download(job["attachment"], filename)
+                store.heartbeat("worker", "decoding")
+                waveform = bounded_audio(filename)
                 if model is None:
                     store.heartbeat("worker", "loading-model", MODEL)
                     from faster_whisper import WhisperModel
-                    model = WhisperModel(MODEL, device=DEVICE, compute_type=COMPUTE)
+                    model = WhisperModel(MODEL, device=DEVICE, compute_type=COMPUTE,
+                                         cpu_threads=CPU_THREADS, num_workers=1)
                 store.heartbeat("worker", "transcribing")
-                body = inference(model, filename, config)
+                body = inference(model, waveform, config)
+                del waveform
             if body:
                 store.update(job["id"], status="ready", body=body, error=None, due=time.time())
             else:
                 store.update(job["id"], status="done", body=None, error="No speech detected")
+        except AudioLimitExceeded as exc:
+            LOG.warning("Audio exceeds configured resource limit")
+            store.update(job["id"], status="failed", error=str(exc))
         except Exception as exc:
             LOG.warning("Transcription failed: %s", type(exc).__name__)
             store.retry_later(job, "Transcription/download failed: " + type(exc).__name__)
@@ -352,10 +462,14 @@ def supervise():
     signal.signal(signal.SIGINT, stop)
     start = time.monotonic()
     failed_probes = 0
+    last_recovery_status = 0
     try:
         for role in ("receiver", "worker", "dashboard"):
             children.append(subprocess.Popen([sys.executable, __file__, role]))
         while not stopping:
+            if time.monotonic() - last_recovery_status >= 15:
+                publish_recovery_status()
+                last_recovery_status = time.monotonic()
             if any(p.poll() is not None for p in children):
                 LOG.error("Child exited; restarting bot")
                 return 1

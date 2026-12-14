@@ -19,7 +19,23 @@ jobs:
       - run: docker compose config --quiet
       - run: docker compose build bot
       - run: docker compose run --rm --no-deps -v "$PWD/bot/integration_tests:/app/integration_tests:ro" bot python -m unittest discover -s integration_tests -v
-      - run: sh -n signal-watchdog.sh && bash -n install.sh
+      - run: sh -n signal-watchdog.sh && bash -n install.sh signal-api-run.sh
+      - run: sh tests/test_watchdog.sh
+      - name: Smoke test unpaired Signal API and S6 recovery wrapper
+        run: |
+          docker compose up -d signal-api
+          for i in $(seq 1 45); do
+            if docker compose exec -T signal-api curl -fsS --max-time 3 http://127.0.0.1:8080/v1/accounts; then
+              docker compose exec -T signal-api test -s /tmp/signal-watchdog/started
+              exit 0
+            fi
+            sleep 3
+          done
+          docker compose logs signal-api
+          exit 1
+      - name: Stop smoke-test containers
+        if: always()
+        run: docker compose down
   windows:
     runs-on: windows-latest
     steps:

@@ -57,7 +57,10 @@ def snapshot():
     rpc = float(store.meta("last_rpc") or 0)
     receiver = roles.get("receiver", {})
     ready = healthy() and receiver.get("state") == "connected" and time.time() - pong < 45 and time.time() - rpc < 90
+    last_event = float(store.meta("last_event") or 0)
+    receive_recent = bool(last_event and 0 <= time.time() - last_event < 3600)
     return {
+        "receive_recent": receive_recent,
         "ready": ready, "demo": DEMO, "live": healthy(), "roles": roles, "counts": counts,
         "last_pong": utc(pong) if pong else "Never",
         "last_rpc": utc(rpc) if rpc else "Never",

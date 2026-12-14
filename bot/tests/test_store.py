@@ -41,6 +41,14 @@ class StoreTests(unittest.TestCase):
         store.retry(job["id"])
         self.assertEqual(store.claim(ACCOUNT)["body"], "hello")
 
+    def test_disk_reserve_blocks_new_work_not_ready_replies(self):
+        store.enqueue(event(), ACCOUNT, self.config)
+        self.assertIsNone(store.claim(ACCOUNT, allow_processing=False))
+        self.assertEqual(store.overview()[0], {"queued": 1})
+        job = store.claim(ACCOUNT)
+        store.update(job["id"], status="ready", body="hello")
+        self.assertEqual(store.claim(ACCOUNT, allow_processing=False)["status"], "sending")
+
     def test_worker_crash_requeues(self):
         store.enqueue(event(), ACCOUNT, self.config)
         job = store.claim(ACCOUNT)
