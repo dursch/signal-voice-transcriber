@@ -19,6 +19,9 @@ expect_recovery() {
     echo "$output" | grep -F "$1"
 }
 probe
+printf '%s\n' 'time="example" level=warning msg="Unrelated warning"' |
+    bash signal-api-run.sh --filter >/dev/null
+probe
 printf '%s\n' 'time="example" level=error msg="Lost connection to signal-cli...attempting to reconnect ( EOF )"' |
     bash signal-api-run.sh --filter >/dev/null
 expect_recovery "internal JSON-RPC connection lost"

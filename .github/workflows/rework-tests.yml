@@ -33,6 +33,25 @@ jobs:
           done
           docker compose logs signal-api
           exit 1
+      - name: Verify watchdog actually restarts the unpaired API container
+        run: |
+          cid=$(docker compose ps -q signal-api)
+          before=$(docker inspect -f '{{.RestartCount}}' "$cid")
+          # Simulate the precise marker emitted by the log filter. No real account needed.
+          docker compose exec -T signal-api touch /tmp/signal-watchdog/rpc-disconnected
+          for i in $(seq 1 60); do
+            after=$(docker inspect -f '{{.RestartCount}}' "$cid")
+            if [ "$after" -gt "$before" ] &&
+               docker compose exec -T signal-api test -s /tmp/signal-watchdog/started &&
+               docker compose exec -T signal-api test ! -f /tmp/signal-watchdog/rpc-disconnected &&
+               docker compose exec -T signal-api curl -fsS --max-time 3 http://127.0.0.1:8080/v1/accounts; then
+              exit 0
+            fi
+            sleep 3
+          done
+          docker inspect -f '{{json .State.Health}}' "$cid"
+          docker compose logs signal-api
+          exit 1
       - name: Stop smoke-test containers
         if: always()
         run: docker compose down

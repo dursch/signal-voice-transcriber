@@ -225,7 +225,11 @@ def storage_available():
     for path in paths:
         while not path.exists() and path != path.parent:
             path = path.parent
-        if shutil.disk_usage(path).free < MIN_FREE_MIB * 1024 * 1024:
+        try:
+            if shutil.disk_usage(path).free < MIN_FREE_MIB * 1024 * 1024:
+                return False
+        except OSError:
+            # Treat unavailable storage as blocked instead of a restart loop.
             return False
     return True
 
@@ -421,8 +425,10 @@ def worker():
                     model = WhisperModel(MODEL, device=DEVICE, compute_type=COMPUTE,
                                          cpu_threads=CPU_THREADS, num_workers=1)
                 store.heartbeat("worker", "transcribing")
-                body = inference(model, waveform, config)
-                del waveform
+                try:
+                    body = inference(model, waveform, config)
+                finally:
+                    del waveform
             if body:
                 store.update(job["id"], status="ready", body=body, error=None, due=time.time())
             else:
